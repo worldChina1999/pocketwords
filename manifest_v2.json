@@ -1,0 +1,30 @@
+{
+  "item": {
+    "id": "com.jojo.pocketwords",
+    "restype": "quick_app",
+    "name": "腕上单词",
+    "description": "- 离线发音，内置 2000 个单词的英式合成语音，点击英文或音标即可播放。\n- 自动朗读，开启后每道新题自动发音。\n- 左滑进入设置，右滑返回答题。\n- 亮屏时间，可选 10、20、30 秒，到期后恢复系统亮屏策略。\n- 每个选项显示两行中文释义，单义词补充同义表达或说明。",
+    "preview": [
+      "media/a1.png",
+      "media/a2.png",
+      "media/a3.png"
+    ],
+    "icon": "media/icon.png",
+    "cover": "media/腕上单词-上架封面.webp",
+    "author": [
+      {
+        "name": "yioo",
+        "bindABAccount": true
+      }
+    ]
+  },
+  "links": [],
+  "downloads": {
+    "xmrw6": {
+      "version": "1.3.1",
+      "file_name": "downloads/com.jojo.pocketwords.release.1.3.1.rpk",
+      "versionCode": 5
+    }
+  },
+  "ext": {}
+}
