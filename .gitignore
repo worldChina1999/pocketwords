@@ -1,0 +1,14 @@
+.DS_Store
+node_modules/
+build/
+dist/
+sign/
+*.pem
+*.key
+*.p12
+*.rpk
+.env*
+speech/
+audioenv/
+__pycache__/
+*.log

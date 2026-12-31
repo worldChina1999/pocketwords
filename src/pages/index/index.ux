@@ -1,0 +1,302 @@
+<template>
+  <div class="root" onswipe="swipe" ontouchstart="wake">
+    <div if="{{ready}}" class="body">
+      <div if="{{menu}}" class="panel">
+        <text class="title">设置</text>
+        <text class="stats">{{stats}}</text>
+        <text class="caption">{{lightLabel}}</text>
+        <div class="times">
+          <text class="time" style="background-color: {{t10}};" onclick="duration(10)">10 秒</text>
+          <text class="time" style="background-color: {{t20}};" onclick="duration(20)">20 秒</text>
+          <text class="time" style="background-color: {{t30}};" onclick="duration(30)">30 秒</text>
+        </div>
+        <div class="action" onclick="autoRead">
+          <text class="label">自动朗读</text>
+          <text class="setting" style="color: {{autoColor}};">{{autoLabel}}</text>
+        </div>
+        <text class="action review" onclick="review">{{reviewLabel}}</text>
+        <text class="back" onclick="toggle">返回答题</text>
+      </div>
+      <div else class="panel">
+        <text class="word" onclick="speak" style="font-size: {{size}}px; color: {{wordColor}};">{{word}}</text>
+        <div class="ipa" onclick="speak">
+          <image class="speaker" src="/common/listen.png"></image>
+          <image for="{{symbols}}" src="{{$item.src}}" style="width: {{$item.width}}px; height: 38px;"></image>
+        </div>
+        <div class="pair">
+          <div class="row" style="background-color: {{bg0}};" onclick="pick(0)">
+            <text class="tag">{{tag0}}</text>
+            <text class="answer">{{a0}}</text>
+            <text class="sub">{{b0}}</text>
+          </div>
+          <div class="row" style="background-color: {{bg1}};" onclick="pick(1)">
+            <text class="tag">{{tag1}}</text>
+            <text class="answer">{{a1}}</text>
+            <text class="sub">{{b1}}</text>
+          </div>
+        </div>
+        <div class="pair">
+          <div class="row" style="background-color: {{bg2}};" onclick="pick(2)">
+            <text class="tag">{{tag2}}</text>
+            <text class="answer">{{a2}}</text>
+            <text class="sub">{{b2}}</text>
+          </div>
+          <div class="row" style="background-color: {{bg3}};" onclick="pick(3)">
+            <text class="tag">{{tag3}}</text>
+            <text class="answer">{{a3}}</text>
+            <text class="sub">{{b3}}</text>
+          </div>
+        </div>
+        <text class="bottom" style="color: {{tone}};" onclick="advance">{{hint}}</text>
+      </div>
+    </div>
+    <text else class="stats">正在读取进度</text>
+  </div>
+</template>
+
+<script>
+import audio from '@system.audio'
+import brightness from '@system.brightness'
+import storage from '@system.storage'
+import metrics from '../../common/metrics'
+import groups from '../../common/words'
+
+const letters = ['A','B','C','D']
+function rand(n) { return Math.floor(Math.random() * n) }
+function fresh() { return {seconds:20, auto:false, version:3, pos:0, start:rand(2000), stride:37, wrong:[], total:0, hits:0, round:1} }
+function restore(value) {
+  if (!value) return fresh()
+  const s = JSON.parse(value)
+  if ([10,20,30].indexOf(s.seconds)<0) s.seconds = 20
+  s.auto = !!s.auto
+  s.wrong = []
+  for (let i=0; i<2000; i++) if (parseInt(s.bits.charAt(i>>2),16) & (1<<(i%4))) s.wrong.push(i)
+  delete s.bits
+  return s
+}
+function serialize(s) {
+  const digits = []
+  for (let i=0; i<500; i++) digits.push(0)
+  for (let j=0; j<s.wrong.length; j++) {
+    const id = s.wrong[j]
+    digits[id>>2] |= 1<<(id%4)
+  }
+  let bits = ''
+  for (let k=0; k<500; k++) bits += digits[k].toString(16)
+  return JSON.stringify({seconds:s.seconds,auto:s.auto,version:3,pos:s.pos,start:s.start,stride:s.stride,total:s.total,hits:s.hits,round:s.round,bits:bits})
+}
+function questionId(s) { return (s.start + s.pos*s.stride)%2000 }
+function glyphs(ipa) {
+  const chars = '/' + ipa + '/', result = []
+  for (let i=0; i<chars.length; i++) result.push({src:'/common/ipa/'+chars.charCodeAt(i)+'.png', width:metrics[chars.charAt(i)]})
+  return result
+}
+function entry(id) { return groups[Math.floor(id/20)].split(' ')[id%20].split(':') }
+
+export default {
+  private: {
+    readOnReturn:false, visible:true, playing:false, keeping:false, lightTimer:null, voiceTimer:null, wordColor:'#ffffff',
+    lightLabel:'保持亮屏', autoColor:'', autoLabel:'', t10:'', t20:'', t30:'',
+    ready:false, menu:false, reviewing:false, locked:false, failed:false, saving:false, pending:false,
+    symbols:[], timer:null, state:null, id:0, correct:0, word:'', size:48, b0:'', b1:'', b2:'', b3:'', stats:'', reviewLabel:'',
+    hint:'', tone:'#99f4cd', a0:'', a1:'', a2:'', a3:'', tag0:'A', tag1:'B', tag2:'C', tag3:'D',
+    bg0:'#192327', bg1:'#192327', bg2:'#192327', bg3:'#192327'
+  },
+  onInit() {
+    storage.get({key:'gaokao2000', default:'', success:value => {
+      try { this.state = restore(value) }
+      catch(e) { this.state = fresh() }
+      this.question()
+    }, fail:() => { this.failed = true; this.state = fresh(); this.question() }})
+  },
+  save() {
+    if (this.saving) { this.pending = true; return }
+    this.saving = true
+    storage.set({key:'gaokao2000', value:serialize(this.state), success:() => this.saved(false), fail:() => this.saved(true)})
+  },
+  saved(error) {
+    this.saving = false
+    this.failed = error
+    if (this.menu) this.settings()
+    if (this.pending) { this.pending = false; this.save() }
+  },
+  question() {
+    this.stopVoice()
+    const s = this.state
+    this.menu = false; this.readOnReturn = false
+    this.locked = false
+    if (!s.wrong.length) this.reviewing = false
+    this.id = this.reviewing ? s.wrong[0] : questionId(s)
+    const pair = entry(this.id)
+    this.word = pair[0]; this.symbols = glyphs(pair[2])
+    this.size = Math.min(48, Math.floor(460 / this.word.length))
+    const choices = [pair], row = groups[Math.floor(this.id/20)].split(' ')
+    for (let i=1; i<20; i++) {
+      const other = row[(this.id+i)%20].split(':')
+      if (other[1]!==pair[3] && other[3]!==pair[1] && other[3]!==pair[3]) choices.push(other)
+    }
+    for (let i=1; i<4; i++) {
+      const j = i+rand(choices.length-i), temp = choices[j]
+      choices[j] = choices[i]; choices[i] = temp
+    }
+    this.correct = rand(4)
+    choices[0] = choices[this.correct]; choices[this.correct] = pair
+    for (let i=0; i<4; i++) {
+      this['a'+i] = choices[i][1]; this['b'+i] = choices[i][3]; this['tag'+i] = letters[i]; this['bg'+i] = '#192327'
+    }
+    this.hint = '不认识'; this.tone = '#acbdc4'; this.ready = true
+    this.wake()
+    if (s.auto && this.visible) this.voiceTimer = setTimeout(() => { this.voiceTimer = null; this.speak() }, 150)
+  },
+  pick(i) {
+    if (this.locked || this.menu) return
+    this.locked = true
+    const s = this.state, ok = i === this.correct
+    this['bg'+this.correct] = '#078348'; this['tag'+this.correct] = '对'
+    if (!ok && i>=0) { this['bg'+i] = '#89383e'; this['tag'+i] = '错' }
+    s.total++
+    if (ok) s.hits++
+    if (this.reviewing) s.wrong.shift()
+    if (!ok && s.wrong.indexOf(this.id)<0) s.wrong.push(this.id)
+    let label = ok ? '答对了' : '已记错词'
+    if (!this.reviewing && ++s.pos === 2000) {
+      s.pos = 0; s.round++; s.start = rand(2000); s.stride = [37,53,71,89][rand(4)]
+      label = '本轮完成'
+    }
+    if (this.reviewing && !s.wrong.length) label = '复习完成'
+    this.hint = ok ? label : label + '   ·   下一题'
+    this.tone = ok ? '#99f4cd' : '#ffbe97'
+    this.save()
+    if (ok) this.timer = setTimeout(() => { this.timer = null; this.question() }, 600)
+  },
+  onShow() {
+    this.visible = true
+    if (this.ready) this.wake()
+  },
+  onHide() {
+    this.visible = false
+    this.stopVoice()
+    this.releaseScreen()
+  },
+  onDestroy() {
+    this.onHide()
+    if (this.timer !== null) clearTimeout(this.timer)
+    this.timer = null
+    audio.onerror = null
+    audio.onended = null
+  },
+  releaseScreen() {
+    if (this.lightTimer !== null) clearTimeout(this.lightTimer)
+    this.lightTimer = null
+    if (!this.keeping) return
+    this.keeping = false
+    try { brightness.setKeepScreenOn({keepScreenOn:false}) } catch(e) {}
+  },
+  wake() {
+    if (!this.visible || !this.state) return
+    if (this.lightTimer !== null) clearTimeout(this.lightTimer)
+    if (!this.keeping) {
+      this.keeping = true
+      const fail = () => { this.keeping = false; this.lightLabel = '亮屏设置不可用' }
+      try { brightness.setKeepScreenOn({keepScreenOn:true, fail:fail}) } catch(e) { fail() }
+    }
+    this.lightTimer = setTimeout(() => this.releaseScreen(), this.state.seconds*1000)
+  },
+  duration(seconds) {
+    this.state.seconds = seconds
+    this.settings()
+    this.wake()
+    this.save()
+  },
+  autoRead() {
+    this.state.auto = !this.state.auto
+    this.readOnReturn = this.state.auto
+    this.settings()
+    this.save()
+  },
+  stopVoice() {
+    if (this.voiceTimer !== null) clearTimeout(this.voiceTimer)
+    this.voiceTimer = null
+    if (!this.playing) return
+    this.playing = false
+    this.wordColor = '#ffffff'
+    try { audio.stop() } catch(e) {}
+  },
+  speak() {
+    if (!this.visible || this.menu || !this.ready) return
+    this.stopVoice()
+    if (!this.locked) { this.hint = '不认识'; this.tone = '#acbdc4' }
+    this.playing = true
+    this.wordColor = '#8ef2c5'
+    const id = this.id
+    const fail = () => {
+      if (!this.playing || id !== this.id) return
+      this.playing = false; this.wordColor = '#ffffff'
+      if (!this.locked) { this.hint = '发音失败 · 不认识'; this.tone = '#ffbe97' }
+    }
+    try {
+      audio.onerror = fail
+      audio.onended = () => { if (id === this.id) { this.playing = false; this.wordColor = '#ffffff' } }
+      audio.src = '/common/voice/' + id + '.mp3'
+      audio.play()
+    } catch(e) { fail() }
+  },
+  advance() { if (this.timer !== null) return; if (this.locked) this.question(); else this.pick(-1) },
+  swipe(e) {
+    if (this.ready && ((!this.menu && e.direction === 'left') || (this.menu && e.direction === 'right'))) this.toggle()
+  },
+  onBackPress() {
+    if (!this.menu) return false
+    this.toggle()
+    return true
+  },
+  settings() {
+    const s = this.state
+    this.stats = this.failed ? '保存失败' : '进度 ' + s.pos + '/2000   ·   答对 ' + s.hits + '/' + s.total
+    this.reviewLabel = this.reviewing ? '退出复习，继续学习' : s.wrong.length ? '复习错词  ' + s.wrong.length : '暂无错词'
+    this.autoLabel = s.auto ? '已开启' : '已关闭'
+    this.autoColor = s.auto ? '#99f4cd' : '#bac7cf'
+    for (let n=10;n<=30;n+=10) this['t'+n] = s.seconds===n ? '#087345' : '#192327'
+  },
+  toggle() {
+    if (this.timer !== null) return
+    if (this.menu) {
+      this.menu = false
+      if (this.readOnReturn && !this.locked) this.speak()
+      this.readOnReturn = false
+      return
+    }
+    this.stopVoice()
+    this.settings()
+    this.menu = true
+  },
+  review() {
+    if (this.reviewing || this.state.wrong.length) { this.reviewing = !this.reviewing; this.question() }
+  }
+}
+</script>
+
+<style>
+.root, .body, .panel { width:432px; flex-direction:column; align-items:center; }
+.root { height:514px; background-color:#000000; justify-content:center; }
+.body { height:514px; padding-top:20px; }
+.speaker { width:32px; height:32px; margin-right:8px; }
+.ipa { height:52px; width:402px; justify-content:center; align-items:center; flex-direction:row; margin-bottom:10px; }
+.word, .title { width:402px; height:70px; text-align:center; color:#ffffff; font-weight:bold; }
+.pair { width:392px; height:142px; flex-direction:row; justify-content:space-between; }
+.row { width:190px; height:130px; border-radius:26px; flex-direction:column; align-items:center; justify-content:center; }
+.tag { width:180px; height:32px; font-size:21px; text-align:center; color:#baf6e0; }
+.answer, .sub { width:184px; height:39px; font-size:28px; text-align:center; color:#ffffff; }
+.sub { font-size:24px; color:#d9e3e9; }
+.bottom, .action, .back, .time, .stats, .caption { text-align:center; font-size:26px; color:#99f4cd; }
+.bottom { width:360px; height:60px; }
+.title { font-size:36px; }
+.stats { width:416px; height:40px; font-size:21px; color:#b0bec5; }
+.caption { width:350px; height:54px; font-size:23px; }
+.times, .action { width:368px; height:72px; flex-direction:row; align-items:center; justify-content:space-between; margin-bottom:12px; }
+.time { width:116px; height:66px; color:#ffffff; border-radius:22px; }
+.action { background-color:#192327; border-radius:22px; color:#ffffff; }
+.review { justify-content:center; }
+.label, .setting { width:174px; text-align:center; font-size:26px; color:#ffffff; }
+.back { width:320px; height:62px; }
+</style>
